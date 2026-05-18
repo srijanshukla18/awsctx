@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+#
+# awsctx is a kubectx-style AWS profile switcher.
+
+[[ -n ${DEBUG:-} ]] && set -x
+
+set -euo pipefail
+IFS=$'\n\t'
+
+SELF_CMD="$0"
+
+if [[ -n "${XDG_CACHE_HOME:-}" ]]; then
+  AWSCTX_CACHE="${XDG_CACHE_HOME}/awsctx/previous"
+elif [[ "$(uname -s)" == "Darwin" ]]; then
+  AWSCTX_CACHE="$HOME/Library/Caches/awsctx/previous"
+else
+  AWSCTX_CACHE="$HOME/.cache/awsctx/previous"
+fi
+
+usage() {
+  cat <<EOF
+Manage and switch between AWS CLI profiles.
+
+USAGE:
+  awsctx                 : list profiles, or pick one with fzf when interactive
+  awsctx <PROFILE>       : print shell code to switch to <PROFILE>
+  awsctx -               : print shell code to switch to the previous profile
+  awsctx -c, --current   : show the current AWS profile
+  awsctx -l, --list      : list AWS profiles
+  awsctx -h, --help      : show this message
+
+SHELL INTEGRATION:
+  Add this to ~/.bashrc or ~/.zshrc:
+
+    awsctx() {
+      local output
+      output="\$(command awsctx "\$@")" || return
+      case "\$output" in
+        export\\ AWS_PROFILE=*|unset\\ AWS_PROFILE*) eval "\$output" ;;
+        *) printf '%s\\n' "\$output" ;;
+      esac
+    }
+
+EOF
+}
+
+exit_err() {
+  echo >&2 "$1"
+  exit 1
+}
+
+aws_config_file() {
+  printf '%s\n' "${AWS_CONFIG_FILE:-$HOME/.aws/config}"
+}
+
+aws_shared_credentials_file() {
+  printf '%s\n' "${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}"
+}
+
+current_profile() {
+  printf '%s\n' "${AWS_PROFILE:-default}"
+}
+
+profiles_from_config() {
+  local file="$1"
+  [[ -f "$file" ]] || return 0
+
+  awk '
+    /^\[[^]]+\]$/ {
+      name=$0
+      sub(/^\[/, "", name)
+      sub(/\]$/, "", name)
+      if (name == "default") {
+        print "default"
+      } else if (name ~ /^profile[[:space:]]+/) {
+        sub(/^profile[[:space:]]+/, "", name)
+        print name
+      }
+    }
+  ' "$file"
+}
+
+profiles_from_credentials() {
+  local file="$1"
+  [[ -f "$file" ]] || return 0
+
+  awk '
+    /^\[[^]]+\]$/ {
+      name=$0
+      sub(/^\[/, "", name)
+      sub(/\]$/, "", name)
+      print name
+    }
+  ' "$file"
+}
+
+get_profiles() {
+  {
+    profiles_from_config "$(aws_config_file)"
+    profiles_from_credentials "$(aws_shared_credentials_file)"
+  } | awk 'NF && !seen[$0]++' | sort
+}
+
+profile_exists() {
+  local profile="$1"
+  [[ "$profile" == "default" ]] && return 0
+  get_profiles | grep -Fxq "$profile"
+}
+
+strip_ansi() {
+  sed $'s/\033\\[[0-9;]*m//g'
+}
+
+list_profiles() {
+  local cur profile_list
+  cur="$(current_profile)"
+  profile_list="$(get_profiles)"
+
+  [[ -n "$profile_list" ]] || exit_err "error: no AWS profiles found"
+
+  local yellow darkbg normal
+  yellow="$(tput setaf 3 2>/dev/null || true)"
+  darkbg="$(tput setab 0 2>/dev/null || true)"
+  normal="$(tput sgr0 2>/dev/null || true)"
+
+  for profile in $profile_list; do
+    if [[ -n "${_AWSCTX_FORCE_COLOR:-}" || -t 1 && -z "${NO_COLOR:-}" ]]; then
+      if [[ "$profile" == "$cur" ]]; then
+        echo "${darkbg}${yellow}${profile}${normal}"
+      else
+        echo "$profile"
+      fi
+    else
+      echo "$profile"
+    fi
+  done
+}
+
+read_previous_profile() {
+  [[ -f "$AWSCTX_CACHE" ]] && cat "$AWSCTX_CACHE"
+}
+
+save_previous_profile() {
+  local previous="$1"
+  mkdir -p "$(dirname "$AWSCTX_CACHE")"
+  printf '%s' "$previous" > "$AWSCTX_CACHE"
+}
+
+emit_switch() {
+  local profile="$1"
+  local previous
+
+  profile="$(printf '%s' "$profile" | strip_ansi)"
+
+  profile_exists "$profile" || exit_err "error: profile \"$profile\" not found"
+
+  previous="$(current_profile)"
+  if [[ "$previous" != "$profile" ]]; then
+    save_previous_profile "$previous"
+  fi
+
+  if [[ "$profile" == "default" ]]; then
+    printf 'unset AWS_PROFILE\n'
+  else
+    printf 'export AWS_PROFILE=%q\n' "$profile"
+  fi
+}
+
+choose_profile_interactive() {
+  local choice
+  choice="$(_AWSCTX_FORCE_COLOR=1 FZF_DEFAULT_COMMAND="${SELF_CMD} --list" fzf --ansi --no-preview --prompt='aws profile> ' || true)"
+  [[ -n "$choice" ]] || exit_err "error: you did not choose any of the options"
+  emit_switch "$choice"
+}
+
+swap_profile() {
+  local previous
+  previous="$(read_previous_profile)"
+  [[ -n "$previous" ]] || exit_err "error: no previous AWS profile found"
+  emit_switch "$previous"
+}
+
+main() {
+  if [[ "$#" -eq 0 ]]; then
+    if [[ -t 1 && -z "${AWSCTX_IGNORE_FZF:-}" ]] && command -v fzf >/dev/null 2>&1; then
+      choose_profile_interactive
+    else
+      list_profiles
+    fi
+  elif [[ "$#" -gt 1 ]]; then
+    echo "error: too many arguments" >&2
+    usage
+    exit 1
+  elif [[ "${1}" == "-c" || "${1}" == "--current" ]]; then
+    current_profile
+  elif [[ "${1}" == "-l" || "${1}" == "--list" ]]; then
+    list_profiles
+  elif [[ "${1}" == "-h" || "${1}" == "--help" ]]; then
+    usage
+  elif [[ "${1}" == "-" ]]; then
+    swap_profile
+  elif [[ "${1}" =~ ^- ]]; then
+    echo "error: unrecognized flag \"${1}\"" >&2
+    usage
+    exit 1
+  else
+    emit_switch "${1}"
+  fi
+}
+
+main "$@"
