@@ -27,6 +27,7 @@ USAGE:
   awsctx -               : print shell code to switch to the previous profile
   awsctx -c, --current   : show the current AWS profile
   awsctx -l, --list      : list AWS profiles
+  awsctx -s, --select    : pick a profile with fzf
   awsctx -h, --help      : show this message
 
 SHELL INTEGRATION:
@@ -182,7 +183,7 @@ swap_profile() {
 
 main() {
   if [[ "$#" -eq 0 ]]; then
-    if [[ -t 1 && -z "${AWSCTX_IGNORE_FZF:-}" ]] && command -v fzf >/dev/null 2>&1; then
+    if [[ -t 0 && -z "${AWSCTX_IGNORE_FZF:-}" ]] && command -v fzf >/dev/null 2>&1; then
       choose_profile_interactive
     else
       list_profiles
@@ -195,6 +196,9 @@ main() {
     current_profile
   elif [[ "${1}" == "-l" || "${1}" == "--list" ]]; then
     list_profiles
+  elif [[ "${1}" == "-s" || "${1}" == "--select" ]]; then
+    command -v fzf >/dev/null 2>&1 || exit_err "error: fzf is not installed"
+    choose_profile_interactive
   elif [[ "${1}" == "-h" || "${1}" == "--help" ]]; then
     usage
   elif [[ "${1}" == "-" ]]; then

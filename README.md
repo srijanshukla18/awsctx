@@ -18,6 +18,7 @@ awsctx dev             # switch to profile dev with shell integration
 awsctx -               # switch back to the previous profile
 awsctx --current       # print current profile
 awsctx --list          # print profiles
+awsctx --select        # force the fzf picker
 ```
 
 Because a child process cannot modify its parent shell environment, install the
@@ -43,7 +44,8 @@ awsctx() {
 ```
 
 If `fzf` is installed, running `awsctx` in an interactive terminal opens a fuzzy
-picker. Set `AWSCTX_IGNORE_FZF=1` to always print the list instead.
+picker. Set `AWSCTX_IGNORE_FZF=1` to always print the list instead, or use
+`awsctx --select` to force the picker.
 
 ## Completion
 
